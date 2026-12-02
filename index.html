@@ -20,7 +20,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="antialiased selection:bg-[#a82039] selection:text-white">
 
@@ -115,6 +115,7 @@
                 Ella & Él
               </span>
               <button
+                id="btn-edit-names"
                 onclick="openEditNamesModal()"
                 title="Editar nombres de la pareja"
                 class="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-rose-200 transition cursor-pointer"
@@ -128,8 +129,8 @@
           </div>
         </div>
 
-        <!-- Selector de Modos (Admin Editor / Vista Previa Simulador / Modo Pareja / Compartir) -->
-        <div class="flex flex-wrap items-center gap-2">
+        <!-- Selector de modos: se oculta al abrir un enlace compartido -->
+        <div id="admin-mode-controls" class="flex flex-wrap items-center gap-2">
           <button
             id="btn-mode-admin"
             onclick="setAppMode('admin')"
@@ -478,7 +479,7 @@
           </button>
         </div>
         <p id="share-size-note" class="text-[11px] text-rose-200/70 leading-relaxed">
-          💡 Nota: Las textos, enlaces (YouTube, Spotify, Apple Music, TikTok, GIFs, tarjetas), cartas, vales, quizzes, mapas, sobres y cuentas atrás se incluyen en el enlace. Si subiste archivos locales pesados desde tu PC, asegúrate de compartir desde el mismo dispositivo o usar enlaces URL para mayor ligereza.
+          💡 Nota: Las cartas, enlaces, vales, quizzes y demás textos se incluyen en el enlace. Las fotos y videos elegidos desde tu PC se guardan localmente y NO viajan en el enlace. Para que tu pareja pueda verlos desde su celular o computadora, primero hay que alojarlos en un servicio externo (por ejemplo, Supabase Storage) y compartir sus URLs.
         </p>
       </div>
     </div>
@@ -510,6 +511,10 @@
       </form>
     </div>
   </div>
+
+  <!-- =========================================================
+       JAVASCRIPT COMPLETO DE LA APLICACIÓN
+       ========================================================= -->
   <script src="app.js"></script>
 </body>
 </html>
