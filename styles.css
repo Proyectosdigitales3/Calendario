@@ -1,5 +1,4 @@
-
-    :root {
+:root {
       --bg-night-deep: #070d1f;
       --bg-night-mid: #111c3a;
       --gold-light: #f5d061;
@@ -199,7 +198,13 @@
     }
 
     /* Leaflet fix dentro de modales */
-.leaflet-container {
+    .leaflet-container {
       z-index: 10;
       border-radius: 0.75rem;
+    }
+
+
+/* Ocultación prioritaria de controles administrativos en enlaces compartidos */
+.force-hidden {
+  display: none !important;
 }
