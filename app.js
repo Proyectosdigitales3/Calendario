@@ -54,27 +54,79 @@
     /* =====================================================================
        3. INICIALIZACIÓN Y PERSISTENCIA (localStorage + Hash URL)
        ===================================================================== */
-    function initApp() {
+    async function initApp() {
       initSnowCanvas();
-      loadStateFromStorageOrUrl();
-      lucide.createIcons();
+      await loadStateFromStorageOrUrl();
+      if (window.lucide) lucide.createIcons();
 
       // Eventos de formularios principales
-      document.getElementById('couple-form').addEventListener('submit', handleInitialCoupleSubmit);
-      document.getElementById('edit-names-form').addEventListener('submit', handleEditNamesSubmit);
-      document.getElementById('day-editor-form').addEventListener('submit', handleSaveDayContent);
+      const coupleForm = document.getElementById('couple-form');
+      const editNamesForm = document.getElementById('edit-names-form');
+      const dayEditorForm = document.getElementById('day-editor-form');
+      if (coupleForm) coupleForm.addEventListener('submit', handleInitialCoupleSubmit);
+      if (editNamesForm) editNamesForm.addEventListener('submit', handleEditNamesSubmit);
+      if (dayEditorForm) dayEditorForm.addEventListener('submit', handleSaveDayContent);
 
       // Si ya existen nombres guardados o cargados desde URL, ir directo al calendario
       if (appState.girlName && appState.boyName) {
         showMainCalendar();
       } else {
-        document.getElementById('welcome-screen').classList.remove('hidden');
-        document.getElementById('main-app').classList.add('hidden');
+        document.getElementById('welcome-screen')?.classList.remove('hidden');
+        document.getElementById('main-app')?.classList.add('hidden');
       }
     }
 
-    function loadStateFromStorageOrUrl() {
-      // Cargar primero los datos locales.
+    // Base64 seguro para URLs (sin +, / ni =).
+    function bytesToBase64Url(bytes) {
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+      }
+      return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+
+    function base64UrlToBytes(value) {
+      const base64 = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+
+    async function compressSharePayload(json) {
+      const input = new TextEncoder().encode(json);
+      if ('CompressionStream' in window) {
+        const stream = new Blob([input]).stream().pipeThrough(new CompressionStream('gzip'));
+        const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+        return { data: bytesToBase64Url(compressed), compressed: true };
+      }
+      // Compatibilidad: si el navegador no ofrece gzip, usar UTF-8 + Base64URL.
+      return { data: bytesToBase64Url(input), compressed: false };
+    }
+
+    async function decompressSharePayload(encoded, compressed) {
+      const bytes = base64UrlToBytes(encoded);
+      if (compressed) {
+        if (!('DecompressionStream' in window)) {
+          throw new Error('Este navegador no puede abrir el enlace comprimido. Actualiza Chrome o Edge.');
+        }
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+        return new TextDecoder().decode(await new Response(stream).arrayBuffer());
+      }
+      return new TextDecoder().decode(bytes);
+    }
+
+    function decodeLegacySharePayload(encoded) {
+      // Enlaces anteriores con #share= usan Base64 estándar y UTF-8.
+      const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+      const binary = atob(normalized);
+      const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+      return new TextDecoder().decode(bytes);
+    }
+
+    async function loadStateFromStorageOrUrl() {
+      // Cargar primero los datos locales del administrador.
       try {
         const saved = localStorage.getItem(STORAGE_KEY);
         if (saved) appState = { ...appState, ...JSON.parse(saved) };
@@ -82,31 +134,34 @@
         console.warn('No se pudo leer localStorage:', e);
       }
 
-      // Detectar el modo compartido por la URL ANTES de intentar decodificar
-      // el contenido. Así se oculta la administración incluso si el hash falla.
       const urlParams = new URLSearchParams(window.location.search);
-      const hash = window.location.hash;
-      isSharedView = urlParams.get('mode') === 'couple' || hash.startsWith('#share=');
+      const hash = window.location.hash || '';
+      const isCompressedShare = hash.startsWith('#sharez=');
+      const isLegacyShare = hash.startsWith('#share=');
+      isSharedView = urlParams.get('mode') === 'couple' || isCompressedShare || isLegacyShare;
       if (isSharedView) appState.mode = 'couple';
 
-      // Los datos del enlace tienen prioridad solo para esta visita.
-      // No se guardan sobre el almacenamiento local de quien recibe el enlace.
       try {
-        if (hash && hash.startsWith('#share=')) {
+        let sharedData = null;
+        if (isCompressedShare) {
+          const encoded = hash.substring('#sharez='.length);
+          const jsonStr = await decompressSharePayload(encoded, true);
+          sharedData = JSON.parse(jsonStr);
+        } else if (isLegacyShare) {
           const encoded = hash.substring('#share='.length);
-          const jsonStr = decodeURIComponent(escape(atob(encoded)));
-          const sharedData = JSON.parse(jsonStr);
+          sharedData = JSON.parse(decodeLegacySharePayload(encoded));
+        }
 
-          if (sharedData.girlName && sharedData.boyName) {
-            appState.girlName = sharedData.girlName;
-            appState.boyName = sharedData.boyName;
-            appState.totalDays = sharedData.totalDays || 24;
-            if (sharedData.days && Object.keys(sharedData.days).length) {
-              appState.days = { ...appState.days, ...sharedData.days };
-            }
-            appState.mode = 'couple';
-            isSharedView = true;
-          }
+        if (sharedData && sharedData.girlName && sharedData.boyName) {
+          appState.girlName = sharedData.girlName;
+          appState.boyName = sharedData.boyName;
+          appState.totalDays = Number(sharedData.totalDays) || 24;
+          // El contenido del enlace es la fuente principal en modo pareja.
+          // No mezclarlo con datos locales de otro usuario/dispositivo.
+          appState.days = sharedData.days && typeof sharedData.days === 'object' ? sharedData.days : {};
+          appState.openedDays = {};
+          appState.mode = 'couple';
+          isSharedView = true;
         } else if (urlParams.get('mode') === 'couple') {
           if (urlParams.get('g')) appState.girlName = urlParams.get('g');
           if (urlParams.get('b')) appState.boyName = urlParams.get('b');
@@ -114,18 +169,23 @@
           isSharedView = true;
         }
       } catch (e) {
-        console.warn('Error al decodificar enlace compartido:', e);
+        console.error('Error al decodificar el calendario compartido:', e);
+        isSharedView = true;
+        appState.mode = 'couple';
+        setTimeout(() => showToast('No se pudo leer el enlace compartido. Genera un enlace nuevo desde el administrador.', 'error'), 0);
       }
 
       appState.simulatedDay = getRealDecemberDay();
     }
 
     function saveState() {
+      // Nunca guardar los datos recibidos de otra persona sobre el navegador visitante.
+      if (isSharedView) return;
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
       } catch (e) {
         if (e.name === 'QuotaExceededError' || e.code === 22) {
-          showToast('⚠️ Almacenamiento lleno. Intenta usar imágenes más ligeras o enlaces URL.', 'error');
+          showToast('⚠️ El almacenamiento del navegador está lleno. Reduce el tamaño de fotos/videos o usa almacenamiento en la nube.', 'error');
         } else {
           console.error('Error guardando estado:', e);
         }
@@ -241,6 +301,15 @@
       // El enlace compartido muestra únicamente la experiencia de pareja.
       const adminControls = document.getElementById('admin-mode-controls');
       const editNamesButton = document.getElementById('btn-edit-names');
+      const headerEditorButton = document.getElementById('btn-mode-admin');
+      const headerPreviewButton = document.getElementById('btn-mode-preview');
+      if (headerEditorButton) headerEditorButton.classList.toggle('force-hidden', isSharedView);
+      if (headerPreviewButton) headerPreviewButton.classList.toggle('force-hidden', isSharedView);
+      if (isSharedView) {
+        [headerEditorButton, headerPreviewButton, adminControls, editNamesButton].forEach(el => {
+          if (el) el.style.setProperty('display', 'none', 'important');
+        });
+      }
       if (adminControls) adminControls.classList.toggle('force-hidden', isSharedView);
       if (editNamesButton) editNamesButton.classList.toggle('force-hidden', isSharedView);
 
@@ -866,64 +935,91 @@
     }
 
     /* --- Helpers de carga de archivos y compresión Canvas --- */
-    function compressImageToDataUrl(file, maxDim = 800, quality = 0.72) {
+    function compressImageToDataUrl(file, maxDim = 900, quality = 0.76) {
       return new Promise((resolve, reject) => {
+        if (!file || !file.type || !file.type.startsWith('image/')) {
+          reject(new Error('Selecciona un archivo de imagen válido.'));
+          return;
+        }
         const reader = new FileReader();
         reader.onload = (ev) => {
           const img = new Image();
           img.onload = () => {
-            let { width, height } = img;
-            if (width > maxDim || height > maxDim) {
-              if (width > height) {
-                height = Math.round((height * maxDim) / width);
-                width = maxDim;
-              } else {
-                width = Math.round((width * maxDim) / height);
-                height = maxDim;
-              }
+            let width = img.naturalWidth || img.width;
+            let height = img.naturalHeight || img.height;
+            if (!width || !height) {
+              reject(new Error('La imagen no tiene dimensiones válidas.'));
+              return;
             }
+            const scale = Math.min(1, maxDim / Math.max(width, height));
+            width = Math.max(1, Math.round(width * scale));
+            height = Math.max(1, Math.round(height * scale));
             const canvas = document.createElement('canvas');
             canvas.width = width;
             canvas.height = height;
-            const ctx = canvas.getContext('2d');
+            const ctx = canvas.getContext('2d', { alpha: false });
+            if (!ctx) {
+              reject(new Error('No se pudo procesar la imagen en este navegador.'));
+              return;
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, width, height);
             ctx.drawImage(img, 0, 0, width, height);
-            resolve(canvas.toDataURL('image/jpeg', quality));
+            try {
+              resolve(canvas.toDataURL('image/jpeg', quality));
+            } catch (error) {
+              reject(error);
+            }
           };
-          img.onerror = reject;
+          img.onerror = () => reject(new Error('El navegador no pudo abrir esta imagen.'));
           img.src = ev.target.result;
         };
-        reader.onerror = reject;
+        reader.onerror = () => reject(new Error('No se pudo leer el archivo seleccionado.'));
         reader.readAsDataURL(file);
       });
     }
 
     async function handleSingleImageUpload(event, targetProp) {
-      const file = event.target.files[0];
+      const input = event?.target;
+      const file = input?.files?.[0];
       if (!file) return;
       try {
-        const compressed = await compressImageToDataUrl(file);
+        const compressed = await compressImageToDataUrl(file, 900, 0.76);
         tempEditorData[targetProp] = compressed;
         renderDynamicEditorFields();
-        showToast('Imagen cargada y optimizada ✨', 'success');
+        showToast('Imagen cargada y optimizada correctamente ❤️', 'success');
       } catch (err) {
-        showToast('No se pudo procesar la imagen', 'error');
+        console.error('Error procesando imagen:', err);
+        showToast(err.message || 'No se pudo procesar la imagen.', 'error');
+      } finally {
+        if (input) input.value = '';
       }
     }
 
     async function handleMultiImageUpload(event) {
-      const files = Array.from(event.target.files || []);
+      const input = event?.target;
+      const files = Array.from(input?.files || []);
       if (!files.length) return;
       if (!tempEditorData.images) tempEditorData.images = [];
-      for (const f of files.slice(0, 8)) {
+      const available = Math.max(0, 8 - tempEditorData.images.length);
+      if (!available) {
+        showToast('La galería permite un máximo de 8 fotografías.', 'info');
+        if (input) input.value = '';
+        return;
+      }
+      let added = 0;
+      for (const file of files.slice(0, available)) {
         try {
-          const compressed = await compressImageToDataUrl(f, 750, 0.7);
+          const compressed = await compressImageToDataUrl(file, 800, 0.70);
           tempEditorData.images.push(compressed);
+          added++;
         } catch (e) {
-          console.warn(e);
+          console.warn('No se pudo agregar una foto a la galería:', e);
         }
       }
       renderDynamicEditorFields();
-      showToast(`${files.length} foto(s) agregadas a la galería 🖼️`, 'success');
+      showToast(`${added} fotografía(s) agregada(s) a la galería 🖼️`, added ? 'success' : 'error');
+      if (input) input.value = '';
     }
 
     function removeGalleryImage(idx) {
@@ -934,19 +1030,24 @@
     }
 
     function handleMediaFileUpload(event, targetProp, maxMB) {
-      const file = event.target.files[0];
+      const input = event?.target;
+      const file = input?.files?.[0];
       if (!file) return;
       const sizeMB = file.size / (1024 * 1024);
-      if (sizeMB > maxMB) {
-        showToast(`El archivo pesa ${sizeMB.toFixed(1)}MB. Se cargará en esta sesión (puede exceder localStorage si es muy grande).`, 'info');
+      if (Number.isFinite(maxMB) && sizeMB > maxMB) {
+        showToast(`El archivo pesa ${sizeMB.toFixed(1)} MB y supera el límite de ${maxMB} MB. Elige uno más ligero para evitar que falle el guardado o el enlace.`, 'error');
+        input.value = '';
+        return;
       }
       const reader = new FileReader();
       reader.onload = (e) => {
         tempEditorData[targetProp] = e.target.result;
         renderDynamicEditorFields();
-        showToast('Archivo multimedia listo ✅', 'success');
+        showToast('Archivo multimedia cargado. Recuerda que los videos grandes requieren almacenamiento en la nube.', 'success');
       };
+      reader.onerror = () => showToast('No se pudo leer el archivo multimedia.', 'error');
       reader.readAsDataURL(file);
+      input.value = '';
     }
 
     /* --- Helpers de Quiz en Editor --- */
@@ -1934,54 +2035,70 @@
     /* =====================================================================
        10. COMPARTIR CON MI PAREJA (GENERACIÓN DE ENLACE Y COPIADO)
        ===================================================================== */
-    function openShareModal() {
+    async function openShareModal() {
       const namesLabel = document.getElementById('share-names-label');
       const shareInput = document.getElementById('share-url-input');
       const shareModal = document.getElementById('share-modal');
 
-      if (namesLabel) {
-        namesLabel.textContent = `${appState.girlName} & ${appState.boyName}`;
+      if (!shareInput || !shareModal) {
+        console.error('No se encontró el modal para compartir.');
+        showToast('No se encontró la ventana para compartir.', 'error');
+        return;
+      }
+      if (!appState.girlName || !appState.boyName) {
+        showToast('Primero configura los nombres de la pareja.', 'error');
+        return;
       }
 
       try {
-        // Guardar primero el estado actual para no compartir una versión antigua.
-        // Se conserva todo el contenido de cada día, incluidas imágenes y medios.
         if (!isSharedView) saveState();
 
+        // Copia profunda de TODOS los días: no quitar imageData, images,
+        // videoData, audioData, puzzleImage, beforeImg ni afterImg.
+        const daysToShare = JSON.parse(JSON.stringify(appState.days || {}));
         const sharePayload = {
+          version: 2,
           girlName: appState.girlName,
           boyName: appState.boyName,
-          totalDays: appState.totalDays,
-          days: appState.days
+          totalDays: Number(appState.totalDays) || 24,
+          days: daysToShare
         };
 
         const json = JSON.stringify(sharePayload);
-        const encoded = btoa(unescape(encodeURIComponent(json)));
+        const packed = await compressSharePayload(json);
+        const baseUrl = `${window.location.origin}${window.location.pathname}`;
+        const finalUrl = `${baseUrl}?mode=couple#sharez=${packed.data}`;
 
-        // Los navegadores y GitHub Pages no garantizan enlaces largos.
-        // No generar un enlace que probablemente llegue truncado o no abra.
-        const MAX_ENCODED_LENGTH = 1000000;
-        if (encoded.length > MAX_ENCODED_LENGTH) {
-          showToast(
-            'Tus fotos o videos pesan demasiado para enviarlos dentro de un enlace. Para compartirlos sin perder calidad necesitamos subirlos a almacenamiento en la nube.',
-            'error'
-          );
+        // Los enlaces con multimedia pueden superar límites de navegadores,
+        // mensajería o portapapeles. No mostrar un enlace truncado.
+        const MAX_RELIABLE_URL_LENGTH = 1800000;
+        if (finalUrl.length > MAX_RELIABLE_URL_LENGTH) {
+          showToast('El calendario tiene demasiados datos multimedia para un enlace. Para compartir todas las fotos y videos de forma fiable hay que usar almacenamiento en la nube.', 'error');
           return;
         }
 
-        const baseUrl = `${window.location.origin}${window.location.pathname}`;
-        const finalUrl = `${baseUrl}?mode=couple#share=${encoded}`;
-
-        if (shareInput) shareInput.value = finalUrl;
-        if (shareModal) shareModal.classList.remove('hidden');
+        if (namesLabel) namesLabel.textContent = `${appState.girlName} & ${appState.boyName}`;
+        shareInput.value = finalUrl;
+        shareModal.classList.remove('hidden');
         if (window.lucide) lucide.createIcons();
 
+        const mediaCount = Object.values(daysToShare).reduce((count, day) => {
+          if (!day || typeof day !== 'object') return count;
+          return count + ['imageData', 'videoData', 'audioData', 'puzzleImage', 'beforeImg', 'afterImg']
+            .filter(key => typeof day[key] === 'string' && day[key].startsWith('data:')).length
+            + (Array.isArray(day.images) ? day.images.filter(src => typeof src === 'string' && src.startsWith('data:')).length : 0);
+        }, 0);
+
+        console.info('Enlace de pareja generado', {
+          days: Object.keys(daysToShare).length,
+          mediaFiles: mediaCount,
+          compressed: packed.compressed,
+          urlLength: finalUrl.length
+        });
+        showToast(`Enlace generado con ${mediaCount} archivo(s) multimedia. Copia y comparte este enlace nuevo. ❤️`, 'success');
       } catch (error) {
         console.error('Error generando enlace compartido:', error);
-        showToast(
-          'No se pudo generar el enlace. Revisa si el navegador tiene espacio disponible.',
-          'error'
-        );
+        showToast(error.message || 'No se pudo generar el enlace compartido.', 'error');
       }
     }
 
@@ -1989,15 +2106,28 @@
       document.getElementById('share-modal').classList.add('hidden');
     }
 
-    function copyShareUrl() {
+    async function copyShareUrl() {
       const input = document.getElementById('share-url-input');
-      input.select();
-      input.setSelectionRange(0, 99999);
+      if (!input || !input.value) {
+        showToast('Primero genera el enlace para compartir.', 'info');
+        return;
+      }
       try {
-        document.execCommand('copy');
-        showToast('¡Enlace copiado! Listo para enviárselo a tu pareja 💌', 'success');
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(input.value);
+        } else {
+          input.focus();
+          input.select();
+          input.setSelectionRange(0, input.value.length);
+          const copied = document.execCommand('copy');
+          if (!copied) throw new Error('El navegador no permitió copiar automáticamente.');
+        }
+        showToast('¡Enlace copiado! Envíale este enlace nuevo a tu pareja 💌', 'success');
       } catch (e) {
-        showToast('Selecciona el enlace y cópialo manualmente', 'info');
+        input.focus();
+        input.select();
+        input.setSelectionRange(0, input.value.length);
+        showToast('Selecciona el enlace y cópialo manualmente con Ctrl+C.', 'info');
       }
     }
 
