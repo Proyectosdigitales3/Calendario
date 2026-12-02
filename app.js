@@ -1935,36 +1935,54 @@
        10. COMPARTIR CON MI PAREJA (GENERACIÓN DE ENLACE Y COPIADO)
        ===================================================================== */
     function openShareModal() {
-      document.getElementById('share-names-label').textContent = `${appState.girlName} & ${appState.boyName}`;
+      const namesLabel = document.getElementById('share-names-label');
+      const shareInput = document.getElementById('share-url-input');
+      const shareModal = document.getElementById('share-modal');
 
-      // Filtrar días ligeros (sin base64 pesados de imágenes/videos locales) para que la URL sea compartible
-      const lightDays = {};
-      Object.entries(appState.days).forEach(([k, v]) => {
-        const clone = { ...v };
-        delete clone.imageData;
-        delete clone.images;
-        delete clone.videoData;
-        delete clone.audioData;
-        delete clone.puzzleImage;
-        delete clone.beforeImg;
-        delete clone.afterImg;
-        lightDays[k] = clone;
-      });
+      if (namesLabel) {
+        namesLabel.textContent = `${appState.girlName} & ${appState.boyName}`;
+      }
 
-      const sharePayload = {
-        girlName: appState.girlName,
-        boyName: appState.boyName,
-        totalDays: appState.totalDays,
-        days: lightDays
-      };
+      try {
+        // Guardar primero el estado actual para no compartir una versión antigua.
+        // Se conserva todo el contenido de cada día, incluidas imágenes y medios.
+        if (!isSharedView) saveState();
 
-      const baseUrl = window.location.href.split('#')[0].split('?')[0];
-      const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(sharePayload))));
-      const finalUrl = `${baseUrl}?mode=couple#share=${encoded}`;
+        const sharePayload = {
+          girlName: appState.girlName,
+          boyName: appState.boyName,
+          totalDays: appState.totalDays,
+          days: appState.days
+        };
 
-      document.getElementById('share-url-input').value = finalUrl;
-      document.getElementById('share-modal').classList.remove('hidden');
-      lucide.createIcons();
+        const json = JSON.stringify(sharePayload);
+        const encoded = btoa(unescape(encodeURIComponent(json)));
+
+        // Los navegadores y GitHub Pages no garantizan enlaces largos.
+        // No generar un enlace que probablemente llegue truncado o no abra.
+        const MAX_ENCODED_LENGTH = 1000000;
+        if (encoded.length > MAX_ENCODED_LENGTH) {
+          showToast(
+            'Tus fotos o videos pesan demasiado para enviarlos dentro de un enlace. Para compartirlos sin perder calidad necesitamos subirlos a almacenamiento en la nube.',
+            'error'
+          );
+          return;
+        }
+
+        const baseUrl = `${window.location.origin}${window.location.pathname}`;
+        const finalUrl = `${baseUrl}?mode=couple#share=${encoded}`;
+
+        if (shareInput) shareInput.value = finalUrl;
+        if (shareModal) shareModal.classList.remove('hidden');
+        if (window.lucide) lucide.createIcons();
+
+      } catch (error) {
+        console.error('Error generando enlace compartido:', error);
+        showToast(
+          'No se pudo generar el enlace. Revisa si el navegador tiene espacio disponible.',
+          'error'
+        );
+      }
     }
 
     function closeShareModal() {
