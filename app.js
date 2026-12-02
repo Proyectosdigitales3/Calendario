@@ -82,12 +82,16 @@
         console.warn('No se pudo leer localStorage:', e);
       }
 
+      // Detectar el modo compartido por la URL ANTES de intentar decodificar
+      // el contenido. Así se oculta la administración incluso si el hash falla.
+      const urlParams = new URLSearchParams(window.location.search);
+      const hash = window.location.hash;
+      isSharedView = urlParams.get('mode') === 'couple' || hash.startsWith('#share=');
+      if (isSharedView) appState.mode = 'couple';
+
       // Los datos del enlace tienen prioridad solo para esta visita.
       // No se guardan sobre el almacenamiento local de quien recibe el enlace.
       try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const hash = window.location.hash;
-
         if (hash && hash.startsWith('#share=')) {
           const encoded = hash.substring('#share='.length);
           const jsonStr = decodeURIComponent(escape(atob(encoded)));
@@ -237,8 +241,8 @@
       // El enlace compartido muestra únicamente la experiencia de pareja.
       const adminControls = document.getElementById('admin-mode-controls');
       const editNamesButton = document.getElementById('btn-edit-names');
-      if (adminControls) adminControls.classList.toggle('hidden', isSharedView);
-      if (editNamesButton) editNamesButton.classList.toggle('hidden', isSharedView);
+      if (adminControls) adminControls.classList.toggle('force-hidden', isSharedView);
+      if (editNamesButton) editNamesButton.classList.toggle('force-hidden', isSharedView);
 
       document.getElementById('bar-admin').classList.toggle('hidden', mode !== 'admin');
       document.getElementById('bar-preview').classList.toggle('hidden', mode !== 'preview');
